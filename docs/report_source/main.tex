@@ -1,0 +1,379 @@
+\documentclass[11pt,a4paper]{article}
+\usepackage[margin=2.3cm]{geometry}
+\usepackage{lmodern}
+\usepackage[T1]{fontenc}
+\usepackage{microtype}
+\usepackage{amsmath,amssymb}
+\usepackage{graphicx}
+\usepackage{booktabs}
+\usepackage{siunitx}
+\usepackage{array}
+\usepackage{caption}
+\usepackage{subcaption}
+\usepackage{url}
+\usepackage[hidelinks]{hyperref}
+\usepackage{xcolor}
+\usepackage[section]{placeins}
+\graphicspath{{fig/}}
+\captionsetup{font=small,labelfont=bf}
+\setlength{\parskip}{4pt}
+\setlength{\parindent}{0pt}
+
+\title{\textbf{Coordinate-Transformed Fast Decoupled Load Flow\\for an 11~kV Radial Distribution Feeder}\\[4pt]
+\large Technical Report}
+\author{Bhargab Gogoi\\
+\small M.Tech (Smart Electric Grid), Department of Electrical Engineering\\
+\small National Institute of Technology Warangal\\
+\small \href{mailto:gogoibhargab77@gmail.com}{gogoibhargab77@gmail.com} \quad
+\href{https://github.com/bg0710/Coordinate-Transformed-FDLF-Radial-Feeder}{github.com/bg0710/Coordinate-Transformed-FDLF-Radial-Feeder}}
+\date{December 2026}
+
+\begin{document}
+\maketitle
+
+\begin{abstract}
+\noindent The fast decoupled load flow (FDLF) relies on the weak coupling between active power and voltage magnitude, and between reactive power and voltage angle, found in transmission networks. That assumption fails in resistance-dominant distribution feeders. This report applies the coordinate-transformed FDLF of Ochi et al.\ \cite{ochi} to a published 28-bus, 11~kV radial feeder \cite{gupta} with mean branch R/X of 2.09, using MATLAB. From a flat start with a tolerance of $10^{-10}$~p.u., the standard FDLF diverges: the mismatch grows about $190\times$ over six iterations until the voltage update becomes invalid. The transformed method with rotation angle $\varphi=-90^\circ$ converges in nine iterations, giving a minimum voltage of 0.912459~p.u.\ at bus~25 and losses of 68.83~kW + j46.06~kVAr. The solution is validated against a full Newton--Raphson solver (4 iterations) and a backward/forward sweep (10 iterations); bus voltages agree to $3.6\times10^{-9}$~p.u. Three sensitivity studies follow. Standard FDLF stops converging once the mean R/X reaches about 1, while the transformed method needs 8--12 iterations for R/X from 0.2 to 4.2. The method converges only for $\varphi$ between $-110^\circ$ and $-35^\circ$ (and the same window shifted by $180^\circ$). It remains usable up to 3.25$\times$ nominal load, beyond which the feeder has no load-flow solution.
+\end{abstract}
+
+\noindent\textbf{Keywords:} fast decoupled load flow, coordinate transformation, high R/X ratio, radial distribution feeder, Newton--Raphson, backward/forward sweep.
+
+\noindent\textbf{Note on authorship.} Stages~1--2 were group coursework (EE~36001, Analysis of Smart Electric Grid Systems, NIT Warangal) with Eslavath Mahesh and Golkonda Sai Siddu; the author led the work and wrote the MATLAB implementation. The validation solvers and sensitivity studies (Stages~3--4) were added by the author afterwards.
+
+% ------------------------------------------------------------------
+\section{Introduction}
+Load flow gives the bus voltages, branch flows and losses of a network in steady state. The Newton--Raphson (NR) method converges quadratically, but it rebuilds and factorises its Jacobian at every iteration. FDLF \cite{stott} instead uses two constant matrices, factorised once. It gets these by neglecting two Jacobian blocks:
+\begin{itemize}
+\item the sensitivity of active power to voltage magnitude ($N$);
+\item the sensitivity of reactive power to angle ($M$).
+\end{itemize}
+Both blocks scale with line conductance, so they are small when $X \gg R$.
+
+Distribution feeders, by contrast, typically have R/X between 1 and 3. Since $N$ and $M$ are then comparable to or larger than the blocks that are kept, standard FDLF converges slowly or diverges. Ochi et al.\ \cite{ochi} proposed rotating each bus equation in the complex plane so that the rotated network appears reactive, and keeping the rotated conductance in the decoupling matrices.
+
+The work is organised in four stages:
+\begin{enumerate}
+\item standard FDLF on the test feeder;
+\item the coordinate-transformed FDLF;
+\item validation against NR and backward/forward sweep (BFS);
+\item sensitivity to R/X, the rotation angle and loading.
+\end{enumerate}
+
+% ------------------------------------------------------------------
+\section{Test Feeder}
+The 28-bus feeder of Gupta and Brar \cite{gupta} (Appendix~A of that paper) is modelled as a balanced three-phase network (Fig.~\ref{fig:topo}):
+\begin{itemize}
+\item \textbf{Buses:} bus~0 is the slack at 1.0~p.u.; buses 1--27 are PQ buses, each carrying the load of its incoming branch.
+\item \textbf{Load:} 761.04~kW and 776.50~kVAr in total.
+\item \textbf{Base values:} $S_{base}=100$~MVA and $V_{base}=11$~kV, so $Z_{base}=1.21~\Omega$.
+\item \textbf{R/X:} every branch has R/X above 1 (Fig.~\ref{fig:rx}). The main feeder (buses 0--9) has R/X $\approx 1.46$ and the laterals $\approx 2.41$, with a mean of 2.09. The branch data are listed in Appendix~\ref{app:data}.
+\end{itemize}
+
+\begin{figure}[!htbp]
+\centering
+\includegraphics[width=0.85\textwidth]{00_feeder_topology.png}
+\caption{Single-line view of the 28-bus feeder, coloured by the solved bus voltage.}
+\label{fig:topo}
+\end{figure}
+
+\begin{figure}[!htbp]
+\centering
+\includegraphics[width=0.85\textwidth]{01_branch_rx.png}
+\caption{R/X ratio of each branch. All branches lie above R/X = 1 (dashed line).}
+\label{fig:rx}
+\end{figure}
+
+% ------------------------------------------------------------------
+\section{Methods}
+\subsection{Standard FDLF}
+Starting from the NR mismatch equations
+\[
+\begin{bmatrix}\Delta P\\ \Delta Q\end{bmatrix}=\begin{bmatrix}H & N\\ M & L\end{bmatrix}\begin{bmatrix}\Delta\theta\\ \Delta|V|\end{bmatrix},
+\]
+FDLF sets $N\approx0$ and $M\approx0$ and approximates $H$ and $L$ by constant matrices:
+\[
+B'\,\Delta\theta=\frac{\Delta P}{|V|},\qquad B''\,\Delta|V|=\frac{\Delta Q}{|V|},\qquad B'=B''=-\operatorname{Im}(Y_{bus})_{PQ,PQ}.
+\]
+
+\subsection{Coordinate-transformed FDLF}
+For each PQ bus $i$, a transformation angle is defined from a chosen rotation angle $\varphi$ and the angle of the diagonal admittance:
+\[
+\gamma_i=\varphi-\angle Y_{ii}.
+\]
+Row $i$ of $Y_{bus}$ and the specified power are then rotated:
+\[
+Y'_{ij}=e^{j\gamma_i}Y_{ij},\qquad
+\begin{bmatrix}P'_i\\ Q'_i\end{bmatrix}=\begin{bmatrix}\cos\gamma_i & \sin\gamma_i\\ -\sin\gamma_i & \cos\gamma_i\end{bmatrix}\begin{bmatrix}P_i\\ Q_i\end{bmatrix}.
+\]
+Rotating a whole bus equation leaves its solution unchanged. With $G'+jB'_{rot}=Y'$, the modified decoupling matrices are \cite{ochi}:
+\[
+B'_{ij}=-B'_{ij,rot}-0.4\,G'_{ij}-0.3\,\frac{G'^{\,2}_{ij}}{B'_{ij,rot}}\;(j\neq i),\qquad B'_{ii}=-\sum_{j\neq i}B'_{ij},\qquad B''_{ij}=G'_{ij}-B'_{ij,rot}.
+\]
+The iteration uses the rotated mismatches $\Delta P'$ and $\Delta Q'$ in place of $\Delta P$ and $\Delta Q$. Losses are always evaluated on the physical branch impedances, not on the rotated matrix.
+
+\subsection{Reference solvers}
+\begin{itemize}
+\item \textbf{Newton--Raphson:} the full polar Jacobian is rebuilt every iteration.
+\item \textbf{Backward/forward sweep:} load currents $I_k=(S_k/V_k)^*$ are accumulated from the feeder ends towards the source. Voltages are then updated outwards with $V_{to}=V_{from}-z\,I_{branch}$. The sweep stops when $\max|V^{(k)}-V^{(k-1)}|<10^{-10}$~p.u.
+\end{itemize}
+
+\subsection{Common settings}
+All methods use the same settings:
+\begin{itemize}
+\item a flat start ($|V|=1$, $\theta=0$);
+\item a tolerance of $10^{-10}$~p.u.\ on the maximum mismatch;
+\item at most 500 iterations.
+\end{itemize}
+A solve is declared diverged if a voltage becomes non-positive or non-finite, or if a decoupling matrix is singular. The code is in the repository (\texttt{matlab/run\_study.m} with its function files).
+
+% ------------------------------------------------------------------
+\section{Stage 1--2: Standard versus Transformed FDLF}
+
+\textbf{Standard FDLF.} The mismatches increase at every iteration (Table~\ref{tab:conv}; Fig.~\ref{fig:mis}), from $5.6\times10^{-4}$ to 0.106~p.u. At iteration~6 the voltage update becomes invalid. The condition number of $B'=B''$ is $1.254\times10^{3}$, so the failure is not caused by ill-conditioning. It comes from the neglected $N$ and $M$ blocks: with R/X $\approx2$, each angle correction disturbs the active-power balance more than it corrects it.
+
+\textbf{Transformed FDLF ($\varphi=-90^\circ$).} The transformation angles range from $-67.51^\circ$ to $-55.56^\circ$, and the condition numbers rise only modestly, to $1.664\times10^3$ ($B'$) and $2.074\times10^3$ ($B''$). The mismatch falls by roughly an order of magnitude per iteration and meets the tolerance at iteration~9.
+
+\begin{table}[!htbp]
+\centering\small
+\caption{Maximum mismatch per iteration (p.u.).}
+\label{tab:conv}
+\begin{tabular}{@{}ccccc@{}}
+\toprule
+ & \multicolumn{2}{c}{Standard FDLF} & \multicolumn{2}{c}{Transformed FDLF} \\
+\cmidrule(lr){2-3}\cmidrule(lr){4-5}
+Iteration & $\max|\Delta P|$ & $\max|\Delta Q|$ & $\max|\Delta P'|$ & $\max|\Delta Q'|$ \\
+\midrule
+1 & $5.600\times10^{-4}$ & $5.713\times10^{-4}$ & $3.131\times10^{-4}$ & $7.363\times10^{-4}$\\
+2 & $1.202\times10^{-3}$ & $1.273\times10^{-3}$ & $5.100\times10^{-4}$ & $2.801\times10^{-4}$\\
+3 & $4.684\times10^{-3}$ & $3.411\times10^{-3}$ & $4.742\times10^{-5}$ & $2.657\times10^{-5}$\\
+4 & $1.143\times10^{-2}$ & $1.790\times10^{-2}$ & $4.341\times10^{-6}$ & $6.770\times10^{-7}$\\
+5 & $5.422\times10^{-2}$ & $4.803\times10^{-2}$ & $4.444\times10^{-7}$ & $2.260\times10^{-7}$\\
+6 & $1.056\times10^{-1}$ & $6.396\times10^{-2}$ & $3.720\times10^{-8}$ & $1.510\times10^{-8}$\\
+7 & \multicolumn{2}{c}{diverged} & $3.173\times10^{-9}$ & $7.644\times10^{-10}$\\
+8 & & & $3.102\times10^{-10}$ & $1.572\times10^{-10}$\\
+9 & & & $2.140\times10^{-11}$ & $7.890\times10^{-12}$\\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\begin{figure}[!htbp]
+\centering
+\includegraphics[width=0.78\textwidth]{02_mismatch_standard_vs_transformed.png}
+\caption{Mismatch against iteration for standard FDLF (orange) and coordinate-transformed FDLF (blue), with the same data, start and tolerance.}
+\label{fig:mis}
+\end{figure}
+
+% ------------------------------------------------------------------
+\section{Stage 3: Validation}
+Table~\ref{tab:val} compares the transformed-FDLF solution with the two reference solvers. All three give the same minimum voltage and the same losses to four decimals. The largest bus-voltage difference from NR is $3.6\times10^{-9}$~p.u., consistent with the $10^{-10}$ mismatch tolerance. The voltage profile (Fig.~\ref{fig:vp}; Appendix~\ref{app:volt}) falls along the main feeder to about 0.915~p.u. The lateral from bus~3 recovers to about 0.946~p.u., and the lowest voltage, 0.912459~p.u., is at bus~25, at the end of the bus-6 lateral. Buses 4--27 are below 0.95~p.u., so the feeder would need compensation in practice.
+
+Fig.~\ref{fig:conv} compares the convergence of the four methods:
+\begin{itemize}
+\item \textbf{NR:} quadratic, 4 iterations, but each iteration needs a new Jacobian.
+\item \textbf{Transformed FDLF and BFS:} linear, 9 and 10 iterations, with constant matrices or direct sweeps.
+\item \textbf{Standard FDLF:} diverges.
+\end{itemize}
+
+\begin{table}[!htbp]
+\centering\small
+\caption{Validation at nominal load.}
+\label{tab:val}
+\begin{tabular}{@{}lccccc@{}}
+\toprule
+Method & Iterations & $V_{min}$ (p.u.) & $P_{loss}$ (kW) & $Q_{loss}$ (kVAr) & $\max|V-V_{NR}|$ \\
+\midrule
+Coordinate-transformed FDLF & 9 & 0.912459 & 68.8282 & 46.0578 & $3.6\times10^{-9}$ \\
+Newton--Raphson & 4 & 0.912459 & 68.8282 & 46.0578 & reference \\
+Backward/forward sweep & 10 & 0.912459 & 68.8282 & 46.0578 & $3.3\times10^{-9}$ \\
+Standard FDLF & 6 (diverged) & -- & -- & -- & -- \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\begin{figure}[!htbp]
+\centering
+\includegraphics[width=0.85\textwidth]{03_voltage_profile_validation.png}
+\caption{Bus voltage magnitudes from transformed FDLF, NR and BFS.}
+\label{fig:vp}
+\end{figure}
+
+\begin{figure}[!htbp]
+\centering
+\includegraphics[width=0.75\textwidth]{04_convergence_all_methods.png}
+\caption{Convergence of the four methods (BFS plotted as maximum voltage change per sweep).}
+\label{fig:conv}
+\end{figure}
+
+% ------------------------------------------------------------------
+\section{Stage 4: Sensitivity Studies}
+\subsection{R/X ratio}
+All branch resistances were scaled by a factor $k_R$ from 0.1 to 2, with reactances and loads fixed. This sweeps the mean R/X from 0.21 to 4.19 (Table~\ref{tab:rx}; Fig.~\ref{fig:rxs}).
+\begin{itemize}
+\item \textbf{Standard FDLF} degrades rapidly as R/X approaches 1. It needs 13 iterations at 0.21, 51 at 0.63 and 315 at 0.84, and it diverges from 0.94 upwards.
+\item \textbf{Transformed FDLF} needs 8--12 iterations across the whole range.
+\item \textbf{NR} needs 4--5.
+\end{itemize}
+The sweep isolates R/X as the cause of the standard method's failure.
+
+\begin{table}[!htbp]
+\centering\small
+\caption{Iterations against mean branch R/X (-- = diverged).}
+\label{tab:rx}
+\setlength{\tabcolsep}{4pt}
+\begin{tabular}{@{}lcccccccccccccc@{}}
+\toprule
+R/X & 0.21 & 0.42 & 0.63 & 0.84 & 0.94 & 1.05 & 1.26 & 1.47 & 1.67 & 1.88 & 2.09 & 2.62 & 3.14 & 4.19\\
+\midrule
+Standard & 13 & 24 & 51 & 315 & -- & -- & -- & -- & -- & -- & -- & -- & -- & --\\
+Transformed & 8 & 9 & 9 & 10 & 10 & 10 & 9 & 9 & 9 & 9 & 9 & 9 & 10 & 12\\
+NR & 4 & 4 & 4 & 4 & 4 & 4 & 4 & 4 & 4 & 4 & 4 & 5 & 5 & 5\\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\begin{figure}[!htbp]
+\centering
+\includegraphics[width=0.75\textwidth]{05_rx_sweep.png}
+\caption{Iterations to $10^{-10}$~p.u.\ against mean branch R/X.}
+\label{fig:rxs}
+\end{figure}
+
+\subsection{Rotation angle}
+The rotation angle $\varphi$ was swept from $-180^\circ$ to $180^\circ$ in $5^\circ$ steps (Fig.~\ref{fig:phi}).
+\begin{itemize}
+\item \textbf{Convergence window:} the method converges for $\varphi\in[-110^\circ,-35^\circ]$ and for the same window shifted by $180^\circ$. Rotating by an extra $180^\circ$ only flips the sign of both rotated equations, which leaves the iteration unchanged.
+\item \textbf{Best angle:} $\varphi=-90^\circ$, with 9 iterations. Near the edges of the window the count rises to 25--250 iterations; outside it, the method diverges.
+\item \textbf{Singular case:} at $\varphi=\pm135^\circ$ the rotated susceptance of some off-diagonal elements is close to zero. The $G'^2/B'_{rot}$ term in $B'$ is then undefined.
+\end{itemize}
+The rotation angle is therefore a design parameter, and choosing it badly makes the transformed method as unreliable as the standard one.
+
+\begin{figure}[!htbp]
+\centering
+\includegraphics[width=0.75\textwidth]{06_phi_sweep.png}
+\caption{Iterations against rotation angle $\varphi$; crosses mark divergence or a singular matrix.}
+\label{fig:phi}
+\end{figure}
+
+\subsection{Loading}
+All loads were scaled from 0.5 to 3.5 times nominal (Table~\ref{tab:load}; Fig.~\ref{fig:load}).
+\begin{itemize}
+\item \textbf{Transformed FDLF} converges up to $3.25\times$, where $V_{min}=0.58$~p.u., with iterations rising from 8 to 34. It needs slightly fewer iterations than BFS at every level.
+\item \textbf{Standard FDLF} diverges at every loading.
+\item \textbf{At $3.5\times$} no method converges, including NR. The feeder's loadability limit has been passed, so no solution exists.
+\end{itemize}
+
+\begin{table}[!htbp]
+\centering\small
+\caption{Iterations and minimum voltage against load multiplier.}
+\label{tab:load}
+\begin{tabular}{@{}lcccccccc@{}}
+\toprule
+Load $\times$ & 0.5 & 1.0 & 1.5 & 2.0 & 2.5 & 3.0 & 3.25 & 3.5\\
+\midrule
+Standard FDLF & -- & -- & -- & -- & -- & -- & -- & --\\
+Transformed FDLF & 8 & 9 & 10 & 13 & 17 & 24 & 34 & --\\
+BFS & 8 & 10 & 12 & 15 & 19 & 28 & 40 & --\\
+NR & 4 & 4 & 5 & 5 & 6 & 6 & 7 & --\\
+$V_{min}$ (p.u.) & 0.958 & 0.912 & 0.862 & 0.805 & 0.736 & 0.647 & 0.582 & --\\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\begin{figure}[!htbp]
+\centering
+\includegraphics[width=0.9\textwidth]{07_load_sweep.png}
+\caption{Iterations (left) and minimum voltage (right) against load multiplier.}
+\label{fig:load}
+\end{figure}
+
+% ------------------------------------------------------------------
+\section{Conclusions}
+\begin{enumerate}
+\item Standard FDLF is reliable on this feeder only when the mean R/X is below about 1. At the feeder's actual R/X of 2.09 it diverges at every loading level.
+\item The coordinate transformation of Ochi et al., with conductance-aware decoupling matrices, keeps FDLF's constant-matrix structure and converges in 8--12 iterations for R/X from 0.2 to 4.2.
+\item Its solution agrees with NR and BFS to $3.6\times10^{-9}$~p.u.\ in voltage and to 0.1~W in losses. At nominal load, $V_{min}=0.912459$~p.u.\ (bus~25) and the losses are 68.83~kW + j46.06~kVAr.
+\item The rotation angle must be chosen with care. The method converges only within a window of about $75^\circ$ around $\varphi=-90^\circ$ (modulo $180^\circ$).
+\item The method remains usable up to the feeder's loadability limit, about $3.25\times$ nominal load.
+\end{enumerate}
+
+\textbf{Further work:}
+\begin{itemize}
+\item choosing $\varphi$ automatically, bus by bus;
+\item PV buses and distributed generation;
+\item unbalanced three-phase feeders;
+\item run-time comparisons on large feeders, where the constant matrices give FDLF its advantage over NR.
+\end{itemize}
+
+% ------------------------------------------------------------------
+\begin{thebibliography}{9}
+\bibitem{ochi} T.~Ochi, D.~Yamashita, K.~Koyanagi and R.~Yokoyama, ``The development and the application of fast decoupled load flow method for distribution systems with high R/X ratio lines,'' in \emph{Proc. IEEE PES Innovative Smart Grid Technologies (ISGT)}, 2013.
+\bibitem{gupta} S.~Gupta and G.~S.~Brar, ``An efficient GA method for optimal capacitor placement in radial distribution system,'' \emph{Acta Electrotechnica}, vol.~51, no.~4, pp.~243--247, 2010.
+\bibitem{stott} B.~Stott and O.~Alsac, ``Fast decoupled load flow,'' \emph{IEEE Trans. Power App. Syst.}, vol.~PAS-93, no.~3, pp.~859--869, 1974.
+\bibitem{kersting} W.~H.~Kersting, \emph{Distribution System Modeling and Analysis}, 4th~ed. CRC Press, 2017.
+\end{thebibliography}
+
+\clearpage
+\appendix
+\section{Feeder Data}\label{app:data}
+\begin{center}\small
+\begin{tabular}{@{}cccccc@{}}
+\toprule
+Branch & R ($\Omega$) & X ($\Omega$) & R/X & P (kW) & Q (kVAr) \\
+\midrule
+0--1 & 1.197 & 0.820 & 1.46 & 35.28 & 36.00 \\
+1--2 & 1.796 & 1.231 & 1.46 & 14.00 & 14.28 \\
+2--3 & 1.306 & 0.896 & 1.46 & 35.28 & 36.00 \\
+3--4 & 1.851 & 1.268 & 1.46 & 14.00 & 14.28 \\
+4--5 & 1.524 & 1.044 & 1.46 & 35.28 & 36.00 \\
+5--6 & 1.905 & 1.305 & 1.46 & 35.28 & 36.00 \\
+6--7 & 1.197 & 0.820 & 1.46 & 35.28 & 36.00 \\
+7--8 & 0.653 & 0.447 & 1.46 & 14.00 & 14.28 \\
+8--9 & 1.143 & 0.783 & 1.46 & 14.00 & 14.28 \\
+3--10 & 2.823 & 1.172 & 2.41 & 56.00 & 57.13 \\
+10--11 & 1.184 & 0.491 & 2.41 & 35.28 & 36.00 \\
+11--12 & 1.002 & 0.416 & 2.41 & 35.28 & 36.00 \\
+12--13 & 0.455 & 0.189 & 2.41 & 14.00 & 14.28 \\
+13--14 & 0.546 & 0.227 & 2.41 & 35.28 & 36.00 \\
+4--15 & 2.550 & 1.058 & 2.41 & 35.28 & 36.00 \\
+5--16 & 1.366 & 0.567 & 2.41 & 8.96 & 9.14 \\
+16--17 & 0.819 & 0.340 & 2.41 & 8.96 & 9.14 \\
+17--18 & 1.548 & 0.642 & 2.41 & 35.28 & 36.00 \\
+18--19 & 1.366 & 0.567 & 2.41 & 35.28 & 36.00 \\
+19--20 & 3.552 & 1.474 & 2.41 & 14.00 & 14.28 \\
+6--21 & 1.548 & 0.642 & 2.41 & 35.28 & 36.00 \\
+21--22 & 1.092 & 0.453 & 2.41 & 8.96 & 9.14 \\
+22--23 & 0.910 & 0.378 & 2.41 & 56.00 & 57.13 \\
+23--24 & 0.455 & 0.189 & 2.41 & 8.96 & 9.14 \\
+24--25 & 0.364 & 0.151 & 2.41 & 35.28 & 36.00 \\
+7--26 & 0.546 & 0.226 & 2.42 & 35.28 & 36.00 \\
+26--27 & 0.273 & 0.113 & 2.42 & 35.28 & 36.00 \\
+\bottomrule
+\end{tabular}
+\end{center}
+Load is connected at the receiving bus of each branch. Source: \cite{gupta}, Appendix~A.
+
+\section{Bus Voltages at Nominal Load}\label{app:volt}
+\begin{center}\small
+\begin{tabular}{@{}ccc|ccc@{}}
+\toprule
+Bus & $|V|$ (p.u.) & $\theta$ (deg) & Bus & $|V|$ (p.u.) & $\theta$ (deg)\\
+\midrule
+0 & 1.000000 & 0.0000 & 14 & 0.942810 & 0.7651 \\
+1 & 0.986219 & 0.1460 & 15 & 0.937053 & 0.7145 \\
+2 & 0.966452 & 0.3619 & 16 & 0.925866 & 0.8569 \\
+3 & 0.952347 & 0.5210 & 17 & 0.924889 & 0.8825 \\
+4 & 0.938183 & 0.6851 & 18 & 0.923220 & 0.9265 \\
+5 & 0.927651 & 0.8102 & 19 & 0.922361 & 0.9491 \\
+6 & 0.918479 & 0.9211 & 20 & 0.921726 & 0.9659 \\
+7 & 0.916022 & 0.9514 & 21 & 0.915598 & 0.9974 \\
+8 & 0.915742 & 0.9548 & 22 & 0.914061 & 1.0382 \\
+9 & 0.915497 & 0.9578 & 23 & 0.912884 & 1.0696 \\
+10 & 0.946157 & 0.6788 & 24 & 0.912625 & 1.0765 \\
+11 & 0.944387 & 0.7244 & 25 & 0.912459 & 1.0809 \\
+12 & 0.943330 & 0.7516 & 26 & 0.915528 & 0.9646 \\
+13 & 0.943050 & 0.7588 & 27 & 0.915404 & 0.9679 \\
+\bottomrule
+\end{tabular}
+\end{center}
+Values are from the coordinate-transformed FDLF and agree with NR and BFS to $<4\times10^{-9}$~p.u.
+
+\end{document}
